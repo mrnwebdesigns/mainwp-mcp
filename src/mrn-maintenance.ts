@@ -30,6 +30,13 @@ const MAX_AGE = 5 * 60_000;
 const RECEIPT_MAX_AGE = 2 * 60 * 60_000;
 type Item = { slug: string; from: string; to: string };
 type Receipt = { site_id: number; nonce: string; receipt: string };
+const UPDRAFT_NONCE_LENGTH = 12;
+const UPDRAFT_NONCE = /^[a-f0-9]{12}$/;
+function isUpdraftNonce(value: unknown): value is string {
+  return (
+    typeof value === 'string' && value.length === UPDRAFT_NONCE_LENGTH && UPDRAFT_NONCE.test(value)
+  );
+}
 type Request = {
   kind: 'plugin' | 'theme';
   site_id: number;
@@ -322,14 +329,20 @@ export function observeMaintenanceReceipt(
   result: unknown
 ): void {
   if (ability !== PREFIX + 'get-database-backup-status-v1' || !object(result)) return;
-  const { site_id, nonce, receipt, receipt_ttl, status } = result;
+  const { site_id, nonce, receipt, receipt_ttl, status, provider, remote_verified, sent_remote } =
+    result;
   if (
     status !== 'complete' ||
     !Number.isSafeInteger(site_id) ||
+    (site_id as number) < 1 ||
     site_id !== input.site_id ||
     nonce !== input.nonce ||
-    typeof nonce !== 'string' ||
-    !/^[a-f0-9]{12}$/.test(nonce) ||
+    !isUpdraftNonce(nonce) ||
+    // Older Updraft status responses omit these fields. An explicit native
+    // provider or local-only status cannot enter the legacy receipt ledger.
+    (provider !== undefined && provider !== 'updraftplus') ||
+    (remote_verified !== undefined && remote_verified !== true) ||
+    (sent_remote !== undefined && sent_remote !== true) ||
     typeof receipt !== 'string' ||
     receipt.length < 16 ||
     receipt.length > 256 ||
@@ -401,7 +414,12 @@ export function maintenanceTools(config: Config): Tool[] {
           required: ['site_id', 'nonce', 'receipt'],
           properties: {
             site_id: { type: 'integer', minimum: 1 },
-            nonce: { type: 'string', pattern: '^[a-f0-9]{12}$' },
+            nonce: {
+              type: 'string',
+              pattern: UPDRAFT_NONCE.source,
+              minLength: UPDRAFT_NONCE_LENGTH,
+              maxLength: UPDRAFT_NONCE_LENGTH,
+            },
             receipt: { type: 'string', minLength: 16, maxLength: 256, writeOnly: true },
           },
         },
@@ -540,8 +558,7 @@ function normalize(config: Config, name: string, args: Record<string, unknown>):
     !object(r) ||
     !exactKeys(r, ['site_id', 'nonce', 'receipt']) ||
     r.site_id !== args.site_id ||
-    typeof r.nonce !== 'string' ||
-    !/^[a-f0-9]{12}$/.test(r.nonce) ||
+    !isUpdraftNonce(r.nonce) ||
     typeof r.receipt !== 'string' ||
     r.receipt.length < 16 ||
     r.receipt.length > 256
@@ -766,6 +783,7 @@ function checkPlan(value: unknown, request: Request): { plan: string; expires: n
     b.receipt_sha256 !== sha(request.backup_receipt.receipt) ||
     b.database_only !== true ||
     b.remote_verified !== true ||
+    (b.sent_remote !== undefined && b.sent_remote !== true) ||
     !Number.isSafeInteger(b.completed_at) ||
     !Number.isSafeInteger(b.expires_at) ||
     (b.completed_at as number) > Date.now() ||
