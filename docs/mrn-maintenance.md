@@ -98,6 +98,18 @@ identity-scoped hashes with bounded wall-clock and monotonic expiry. A restart
 requires a new status read. Caller-supplied text is never trusted as receipt
 provenance. The server must independently validate and consume the receipt too.
 
+This MCP contract takes only the original 12-character lowercase hexadecimal
+Updraft nonce. It rejects a status that identifies a different provider or
+explicitly reports that remote storage was not verified. The independent
+preflight must still attest a verified remote, database-only Updraft backup.
+The separately enrolled guarded maintenance path uses a protected receipt issuer
+and a private Dashboard-local checkpoint with purpose `maintenance`. Its
+`mainwp-private-db` attestation carries a `6d726e6d` prefix plus a 32-character
+lowercase hexadecimal challenge as its nonce, and records
+`dashboard_local_verified: true` and `remote_verified: false`. The generic
+backup-status tool does not issue this receipt. This MCP client remains scoped to
+the remote Updraft contract, including at confirmation revalidation.
+
 Read the exact URL and current versions with existing MainWP discovery tools.
 The local gate requires one positive site ID and an exact HTTPS URL (one final
 slash is accepted and normalized away), and a nonempty selection with explicit numeric `from`/`to`

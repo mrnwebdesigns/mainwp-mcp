@@ -24,6 +24,11 @@ const receipt = {
   nonce: 'abcdef123456',
   receipt: 'fixture-only-backup-receipt-123456',
 };
+const nativeReceipt = {
+  site_id: receipt.site_id,
+  nonce: '6d726e6d' + 'a'.repeat(32),
+  receipt: 'fixture-only-native-maintenance-receipt-123456',
+};
 const base = {
   site_id: 7,
   site_url: 'https://site.example',
@@ -946,6 +951,82 @@ describe('MRN maintenance through the public executor', () => {
     await issued();
     expect((await call()).isError).toBe(true);
   });
+  it.each([
+    { provider: 'mainwp-native' },
+    { provider: 'kinsta' },
+    { remote_verified: false },
+    { sent_remote: false },
+    { provider: 'mainwp-native', remote_verified: false, sent_remote: false },
+    { provider: 'mainwp-private-db', remote_verified: false },
+  ])('does not accept non-Updraft or local-only status as legacy provenance %j', async patch => {
+    receiptPatch = patch;
+    await issued();
+    const response = await call();
+    expect(response.isError).toBe(true);
+    expect(JSON.stringify(body(response))).toContain('MAINTENANCE_BACKUP_UNPROVEN_OR_EXPIRED');
+    expect(requests.map(r => r.name)).toEqual(['mrn-mainwp/get-database-backup-status-v1']);
+  });
+  it.each(['012345abcde', '012345abcdef0', 'ABCDEF123456', 'abcdef123456\n'])(
+    'rejects an out-of-contract nonce without contacting a maintenance provider %j',
+    async nonce => {
+      receiptPatch = { nonce };
+      const backup = { ...receipt, nonce };
+      await call({ site_id: 7, nonce }, 'mrn_mainwp__get_database_backup_status_v1');
+      expect((await call({ ...base, backup_receipt: backup })).isError).toBe(true);
+      expect(requests.every(r => r.name === 'mrn-mainwp/get-database-backup-status-v1')).toBe(true);
+    }
+  );
+  it('passes native Kinsta status through the generic tool and keeps it out of legacy maintenance', async () => {
+    const nonce = '6b696e73' + 'a'.repeat(32);
+    receiptPatch = { nonce, provider: 'kinsta' };
+    const status = await call({ site_id: 7, nonce }, 'mrn_mainwp__get_database_backup_status_v1');
+    expect(status.isError).not.toBe(true);
+    expect(body(status)).toMatchObject({ site_id: 7, nonce, provider: 'kinsta' });
+    const response = await call({ ...base, backup_receipt: { ...receipt, nonce } });
+    expect(response.isError).toBe(true);
+    expect(requests.map(r => r.name)).toEqual(['mrn-mainwp/get-database-backup-status-v1']);
+  });
+  it.each(MAINTENANCE_TOOLS)(
+    'refuses a protected Dashboard-local maintenance receipt before invoking %s',
+    async name => {
+      const items =
+        name === MAINTENANCE_TOOLS[0] ? base.items : [{ ...base.items[0], slug: 'example' }];
+      const response = await call({ ...base, items, backup_receipt: nativeReceipt }, name);
+      expect(response.isError).toBe(true);
+      expect(requests).toEqual([]);
+    }
+  );
+  it('refuses a Dashboard-local attestation during legacy confirmation revalidation', async () => {
+    await issued();
+    const plan = await preview();
+    planPatch = value => {
+      const issuedAt = Date.now() - 1_000;
+      return {
+        ...value,
+        backup: {
+          provider: 'mainwp-private-db',
+          site_id: nativeReceipt.site_id,
+          nonce: nativeReceipt.nonce,
+          receipt_sha256: hash(nativeReceipt.receipt),
+          database_only: true,
+          dashboard_local_verified: true,
+          remote_verified: false,
+          checkpoint_sha256: hash('fixture-only-maintenance-checkpoint'),
+          completed_at: issuedAt,
+          expires_at: issuedAt + 900_000,
+        },
+      };
+    };
+    const response = await call({
+      ...base,
+      confirm: true,
+      user_confirmed: true,
+      confirmation_token: plan.confirmation_token,
+    });
+    expect(response.isError).toBe(true);
+    expect(JSON.stringify(body(response))).toContain('MAINTENANCE_REMOTE_BACKUP_UNVERIFIED');
+    expect(writes()).toEqual([]);
+  });
   it('blocks a leading digit change irrespective of provider flags', async () => {
     await issued();
     const r = await call({ ...base, items: [{ ...base.items[0], to: '7.0' }] });
@@ -1009,15 +1090,20 @@ describe('MRN maintenance through the public executor', () => {
     expect((await call()).isError).toBe(true);
     expect(writes()).toEqual([]);
   });
-  it.each(['remote_verified', 'database_only', 'provider', 'nonce', 'receipt_sha256', 'site_id'])(
-    'refuses invalid backup attestation %s',
-    async key => {
-      await issued();
-      planPatch = value => ({ ...value, backup: { ...(value.backup as object), [key]: false } });
-      expect((await call()).isError).toBe(true);
-      expect(writes()).toEqual([]);
-    }
-  );
+  it.each([
+    'remote_verified',
+    'sent_remote',
+    'database_only',
+    'provider',
+    'nonce',
+    'receipt_sha256',
+    'site_id',
+  ])('refuses invalid backup attestation %s', async key => {
+    await issued();
+    planPatch = value => ({ ...value, backup: { ...(value.backup as object), [key]: false } });
+    expect((await call()).isError).toBe(true);
+    expect(writes()).toEqual([]);
+  });
   it('refuses expired and future server backup attestations', async () => {
     await issued();
     planPatch = v => ({
