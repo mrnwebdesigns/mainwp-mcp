@@ -24,6 +24,11 @@ const receipt = {
   nonce: 'abcdef123456',
   receipt: 'fixture-only-backup-receipt-123456',
 };
+const nativeReceipt = {
+  site_id: receipt.site_id,
+  nonce: '6d726e6d' + 'a'.repeat(32),
+  receipt: 'fixture-only-native-maintenance-receipt-123456',
+};
 const base = {
   site_id: 7,
   site_url: 'https://site.example',
@@ -980,6 +985,47 @@ describe('MRN maintenance through the public executor', () => {
     const response = await call({ ...base, backup_receipt: { ...receipt, nonce } });
     expect(response.isError).toBe(true);
     expect(requests.map(r => r.name)).toEqual(['mrn-mainwp/get-database-backup-status-v1']);
+  });
+  it.each(MAINTENANCE_TOOLS)(
+    'refuses a protected Dashboard-local maintenance receipt before invoking %s',
+    async name => {
+      const items =
+        name === MAINTENANCE_TOOLS[0] ? base.items : [{ ...base.items[0], slug: 'example' }];
+      const response = await call({ ...base, items, backup_receipt: nativeReceipt }, name);
+      expect(response.isError).toBe(true);
+      expect(requests).toEqual([]);
+    }
+  );
+  it('refuses a Dashboard-local attestation during legacy confirmation revalidation', async () => {
+    await issued();
+    const plan = await preview();
+    planPatch = value => {
+      const issuedAt = Date.now() - 1_000;
+      return {
+        ...value,
+        backup: {
+          provider: 'mainwp-private-db',
+          site_id: nativeReceipt.site_id,
+          nonce: nativeReceipt.nonce,
+          receipt_sha256: hash(nativeReceipt.receipt),
+          database_only: true,
+          dashboard_local_verified: true,
+          remote_verified: false,
+          checkpoint_sha256: hash('fixture-only-maintenance-checkpoint'),
+          completed_at: issuedAt,
+          expires_at: issuedAt + 900_000,
+        },
+      };
+    };
+    const response = await call({
+      ...base,
+      confirm: true,
+      user_confirmed: true,
+      confirmation_token: plan.confirmation_token,
+    });
+    expect(response.isError).toBe(true);
+    expect(JSON.stringify(body(response))).toContain('MAINTENANCE_REMOTE_BACKUP_UNVERIFIED');
+    expect(writes()).toEqual([]);
   });
   it('blocks a leading digit change irrespective of provider flags', async () => {
     await issued();
